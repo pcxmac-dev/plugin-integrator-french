@@ -7,6 +7,8 @@ from datetime import date, datetime, timezone
 from importlib.metadata import version
 from pathlib import Path
 
+import pytest
+
 from liminal_libs.sources import publishers, registry
 from liminal_libs.sources.dataset import ms
 from liminal_libs.sources.publisher import PublisherPlugin
@@ -71,6 +73,40 @@ def test_french_tables():
     vw = parse_french("x.CSV", INDUSTRIES.encode(), section="Average Value Weighted Returns")
     assert sorted(vw.series) == ["Agric", "Food", "Soda"]
     assert ("Agric", vw.values[0][1], 0.56) in vw.values and not any(v == 9.99 for *_, v in vw.values)
+
+
+def test_requested_section_required_and_non_empty():
+    """cx-integrators-15: a requested section heading must be present and hold values; an absent
+    or empty value-weighted section must never fall back to the equal-weighted table."""
+    industries_ds = next(d for d in french.DATASETS if d.name == "french-49-industries-daily")
+
+    # Positive case: two sections with distinct values, each read cleanly by its own heading.
+    vw = industries_ds.parse("x.CSV", INDUSTRIES.encode())
+    ew = parse_french("x.CSV", INDUSTRIES.encode(), section="Average Equal Weighted Returns")
+    assert [v for s, _, v in vw.values if s == "Agric"] == [0.56, 1.20]
+    assert not any(v == 9.99 for *_, v in vw.values)
+    assert [v for s, _, v in ew.values if s == "Agric"] == [9.99]
+    assert not any(v == 0.56 for *_, v in ew.values)
+
+    # Remove only the value-weighted heading and table from the two-section fixture.
+    equal_only, sep, _ = INDUSTRIES.partition("  Average Value Weighted Returns")
+    assert sep and "Average Value Weighted Returns" not in equal_only
+    with pytest.raises(ValueError, match="Average Value Weighted Returns"):
+        parse_french("x.CSV", equal_only.encode(), section="Average Value Weighted Returns")
+    with pytest.raises(ValueError, match="Average Value Weighted Returns"):
+        industries_ds.parse("x.CSV", equal_only.encode())
+
+    # Empty requested section: trailing header without rows, or an empty/missing-only section
+    # followed by the equal-weighted table must be rejected instead of reading the next section.
+    empty_cases = [
+        equal_only + "  Average Value Weighted Returns -- Daily\n,Agric,Food ,Soda\n",
+        "  Average Value Weighted Returns -- Daily\n\n" + equal_only,
+        "  Average Value Weighted Returns -- Daily\n,Agric,Food ,Soda\n\n" + equal_only,
+        "  Average Value Weighted Returns -- Daily\n,Agric,Food ,Soda\n19260701,  -99.99,  -99.99,  -99.99\n\n" + equal_only,
+    ]
+    for blob_text in empty_cases:
+        with pytest.raises(ValueError, match="Average Value Weighted Returns"):
+            parse_french("x.CSV", blob_text.encode(), section="Average Value Weighted Returns")
 
 
 def test_it_is_a_class_on_the_plugin_contract():

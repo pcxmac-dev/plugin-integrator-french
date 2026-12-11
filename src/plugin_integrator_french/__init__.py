@@ -27,23 +27,30 @@ LICENCE = "Kenneth R. French Data Library"
 
 def parse_french(url: str, blob: bytes, section: str | None = None, unit: str = "%") -> Parsed:
     """A French data library CSV: the first table (or the one after a heading containing
-    `section`): a header row then rows of YYYYMMDD / YYYYMM and values in percent."""
+    `section`, which must be present and non-empty): a header row then rows of YYYYMMDD / YYYYMM
+    and values in percent."""
     lines = text(blob, url).splitlines()
     out = Parsed()
     start = 0
     if section:
-        start = next((i for i, l in enumerate(lines) if section.lower() in l.lower()), 0)
-    header, freq = None, None
+        match = next((i for i, l in enumerate(lines) if section.lower() in l.lower()), None)
+        if match is None:
+            raise ValueError(f"section {section!r} not found in {url}")
+        start = match + 1
+    header, freq, saw_rows = None, None, False
     for line in lines[start:]:
         cells = [c.strip() for c in line.split(",")]
         if header is None:
             if len(cells) > 1 and cells[0] == "" and any(cells[1:]):
                 header = cells
+            elif section and line.strip():
+                break  # another heading or text before this section's table
             continue
         if not cells[0].isdigit():
-            if out.values:
-                break  # the end of the first table
+            if saw_rows or line.strip():
+                break  # the end of this table, or a new section before any rows
             continue
+        saw_rows = True
         key = cells[0]
         if len(key) == 8:
             d, freq = date(int(key[:4]), int(key[4:6]), int(key[6:])), "day"
@@ -56,6 +63,8 @@ def parse_french(url: str, blob: bytes, section: str | None = None, unit: str = 
             if v is None or v in (-99.99, -999):
                 continue  # the library's missing-value markers
             out.values.append((name, ms(d), v))
+    if section and not out.values:
+        raise ValueError(f"section {section!r} has no values in {url}")
     for name in (header or [])[1:]:
         out.series[name] = (name, unit, freq or "")
     return out
